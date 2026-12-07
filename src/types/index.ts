@@ -41,6 +41,15 @@ export interface Question {
   maxPoints?: number;
 }
 
+/** A name on the judge roster (judge_roster): what judges pick from on the judge page. */
+export interface RosterJudge {
+  id: string;
+  name: string;
+  organization: string | null;
+  display_order: number;
+  created_at?: string;
+}
+
 export interface Judge {
   id: string;
   name: string;

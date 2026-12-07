@@ -6,6 +6,7 @@ import SetupPage from './pages/SetupPage';
 import ControlPage from './pages/ControlPage';
 import JudgePage from './pages/JudgePage';
 import QuestionsPage from './pages/QuestionsPage';
+import JudgesPage from './pages/JudgesPage';
 import ResultsPage from './pages/ResultsPage';
 import HealthPage from './pages/HealthPage';
 import './styles/globals.css';
@@ -27,6 +28,7 @@ function App() {
         <Route path="/host/new" element={<RequireAuth><SetupPage /></RequireAuth>} />
         <Route path="/host/:sessionId/control" element={<RequireAuth><ControlPage /></RequireAuth>} />
         <Route path="/questions" element={<RequireAuth><QuestionsPage /></RequireAuth>} />
+        <Route path="/judges" element={<RequireAuth><JudgesPage /></RequireAuth>} />
         <Route path="/results" element={<RequireAuth><ResultsPage /></RequireAuth>} />
         <Route path="/health" element={<RequireAuth><HealthPage /></RequireAuth>} />
 

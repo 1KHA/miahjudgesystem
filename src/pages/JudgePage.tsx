@@ -7,14 +7,14 @@ import {
 import { supabase } from '../lib/supabase';
 import {
   getSessionDetail, getSession, getOrCreateJudge, getJudge, upsertAnswer,
-  getJudgeAnswersForTeam, getJudgesBySession, touchJudge
+  getJudgeAnswersForTeam, getJudgesBySession, touchJudge, getJudgeRoster
 } from '../lib/supabaseService';
 import { normalizeSessionParam } from '../lib/sessionRouting';
 import { OfflineAnswerQueue, browserStorage } from '../lib/offlineQueue';
 import { RealtimeManager } from '../lib/realtimeManager';
 import { healthStore } from '../lib/connectionHealth';
 import { useConnectionHealth } from '../hooks/useConnectionHealth';
-import type { Question, QuestionChoice, SessionDetail, Session, PendingAnswer } from '../types';
+import type { Question, QuestionChoice, SessionDetail, Session, PendingAnswer, RosterJudge } from '../types';
 
 /**
  * Session check interval while the live connection is DOWN. While it is up,
@@ -64,6 +64,9 @@ export default function JudgePage() {
   const [joinError, setJoinError] = useState('');
   const [joining, setJoining] = useState(false);
   const [joinedNames, setJoinedNames] = useState<ReadonlySet<string>>(new Set());
+  // Names to pick from (admin's judge roster). null = still loading; [] = no list
+  // (empty or failed to load), in which case the judge types the name instead.
+  const [roster, setRoster] = useState<RosterJudge[] | null>(null);
 
   const [currentTeam, setCurrentTeam] = useState<string | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -125,13 +128,25 @@ export default function JudgePage() {
     getJudgesBySession(sessionId)
       .then((rows) => { if (!cancelled) setJoinedNames(new Set(rows.map((j) => j.name))); })
       .catch(() => undefined); // hint only; joining still works without it
-    return () => { cancelled = true; };
+    // No list after 8 s (bad Wi-Fi) or on error: fall back to typing the name.
+    // A late answer is ignored so the field does not change under the judge.
+    const fallback = setTimeout(() => { if (!cancelled) setRoster((r) => r ?? []); }, 8_000);
+    getJudgeRoster()
+      .then((rows) => { if (!cancelled) setRoster((r) => r ?? rows); })
+      .catch((e) => {
+        console.error('Error loading judge names:', e);
+        if (!cancelled) setRoster((r) => r ?? []);
+      })
+      .finally(() => clearTimeout(fallback));
+    return () => { cancelled = true; clearTimeout(fallback); };
   }, [phase, sessionId]);
+
+  const pickFromList = roster !== null && roster.length > 0;
 
   const handleJoin = async () => {
     if (!sessionId || !session) return;
     const name = normalizeName(judgeName);
-    if (!name) { setJoinError('يرجى إدخال اسمك'); return; }
+    if (!name) { setJoinError(pickFromList ? 'يرجى اختيار اسمك من القائمة' : 'يرجى إدخال اسمك'); return; }
     setJoining(true);
     setJoinError('');
     try {
@@ -371,27 +386,50 @@ export default function JudgePage() {
 
           <div className="field">
             <label htmlFor="judgeName">اسمك</label>
-            <input
-              id="judgeName"
-              type="text"
-              value={judgeName}
-              onChange={(e) => { setJudgeName(e.target.value); setJoinError(''); }}
-              onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
-              placeholder="أدخل اسمك الكامل"
-              autoComplete="off"
-              maxLength={60}
-              style={{ padding: '12px 14px', fontSize: '16px' }}
-            />
+            {roster === null ? (
+              <select id="judgeName" disabled value="" style={{ padding: '12px 14px', fontSize: '16px' }}>
+                <option value="">جاري تحميل الأسماء...</option>
+              </select>
+            ) : pickFromList ? (
+              <select
+                id="judgeName"
+                value={judgeName}
+                onChange={(e) => { setJudgeName(e.target.value); setJoinError(''); }}
+                style={{ padding: '12px 14px', fontSize: '16px' }}
+              >
+                <option value="" disabled>اختر اسمك من القائمة</option>
+                {roster.map((j) => (
+                  <option key={j.id} value={j.name}>
+                    {j.organization ? `${j.name} — ${j.organization}` : j.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="judgeName"
+                type="text"
+                value={judgeName}
+                onChange={(e) => { setJudgeName(e.target.value); setJoinError(''); }}
+                onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
+                placeholder="أدخل اسمك الكامل"
+                autoComplete="off"
+                maxLength={60}
+                style={{ padding: '12px 14px', fontSize: '16px' }}
+              />
+            )}
           </div>
 
           {joinedNames.has(normalizeName(judgeName)) && (
             <div className="alert alert-warning" role="status">
               <AlertCircle />
-              <span>هذا الاسم انضم مسبقاً لهذه الجلسة. تابع فقط إذا كان اسمك وتريد المتابعة من هذا الجهاز، وإلا أضف اسم العائلة لتمييزه.</span>
+              <span>
+                هذا الاسم انضم مسبقاً لهذه الجلسة. تابع فقط إذا كان اسمك وتريد المتابعة من هذا الجهاز،
+                {pickFromList ? ' وإلا اختر اسمك الصحيح من القائمة.' : ' وإلا أضف اسم العائلة لتمييزه.'}
+              </span>
             </div>
           )}
 
-          <button className="btn btn-primary btn-lg btn-block" onClick={handleJoin} disabled={joining}>
+          <button className="btn btn-primary btn-lg btn-block" onClick={handleJoin} disabled={joining || roster === null}>
             {joining ? <RefreshCw className="spin" /> : <LogIn />}
             {joining ? 'جاري الانضمام...' : 'انضمام للجلسة'}
           </button>

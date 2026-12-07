@@ -112,6 +112,10 @@ export default function DashboardPage() {
             <p>أنشئ جلسات التحكيم وتابع الجلسات النشطة والسابقة من مكان واحد.</p>
           </div>
           <div className="page-head__actions">
+            <Link to="/judges" className="btn btn-secondary btn-pill">
+              <Users />
+              إدارة المحكمين
+            </Link>
             <Link to="/host/new" className="btn btn-primary btn-pill">
               <Plus />
               إنشاء جلسة جديدة

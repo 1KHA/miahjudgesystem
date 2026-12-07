@@ -557,6 +557,10 @@ export default function ControlPage() {
               <Plus />
               إضافة/تعديل الأسئلة
             </Link>
+            <Link to="/judges" className="btn btn-secondary btn-pill">
+              <Users />
+              إدارة المحكمين
+            </Link>
             <Link to="/results" className="btn btn-primary btn-pill">
               <BarChart3 />
               عرض النتائج

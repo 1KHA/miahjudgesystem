@@ -60,7 +60,8 @@ function headerKey(s: unknown): string {
   return cleanCell(s).toLowerCase().replace(/[:：*()\-_]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function findColumn(row: unknown[], candidates: string[]): number {
+/** Index of the first cell in `row` matching one of the header names, or -1. */
+export function findColumn(row: unknown[], candidates: string[]): number {
   const keys = row.map(headerKey);
   for (const c of candidates) {
     const i = keys.indexOf(c);

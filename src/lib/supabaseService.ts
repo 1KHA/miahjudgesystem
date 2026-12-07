@@ -1,7 +1,7 @@
 import { supabase } from './supabase';
 import type {
   Team, Question, QuestionBank, Judge, Session, SessionDetail, SessionSummary, SessionTeam,
-  Answer, SessionResult, LeaderboardEntry, JudgeProgress, TeamAnswerRow
+  Answer, SessionResult, LeaderboardEntry, JudgeProgress, TeamAnswerRow, RosterJudge
 } from '../types';
 
 /**
@@ -266,6 +266,75 @@ export const finishSession = async (sessionId: string): Promise<number> => {
 export const deleteSession = async (sessionId: string): Promise<void> => {
   const { error } = await supabase.from('sessions').delete().eq('session_id', sessionId);
   if (error) throw error;
+};
+
+// --------------------------------------------------------- Judge roster ----
+// The names judges pick from on the judge page. Everyone can read the list;
+// only signed-in admins can change it (RLS on judge_roster).
+
+const ROSTER_COLUMNS = 'id, name, organization, display_order, created_at';
+
+/** Postgres unique-violation on the roster name → a message the admin understands. */
+const rosterError = (error: { code?: string; message?: string }, name?: string): Error =>
+  error.code === '23505'
+    ? new Error(name ? `الاسم «${name}» موجود مسبقاً في القائمة` : 'الاسم موجود مسبقاً في القائمة')
+    : new Error(error.message || 'خطأ في حفظ المحكم');
+
+export const getJudgeRoster = async (): Promise<RosterJudge[]> => {
+  const { data, error } = await supabase
+    .from('judge_roster')
+    .select(ROSTER_COLUMNS)
+    .order('display_order', { ascending: true })
+    .order('name', { ascending: true });
+  if (error) throw error;
+  return data || [];
+};
+
+export const addRosterJudge = async (input: {
+  name: string;
+  organization: string | null;
+  display_order: number;
+}): Promise<RosterJudge> => {
+  const { data, error } = await supabase.from('judge_roster').insert(input).select(ROSTER_COLUMNS).single();
+  if (error) throw rosterError(error, input.name);
+  return data;
+};
+
+export const updateRosterJudge = async (
+  id: string,
+  changes: { name: string; organization: string | null }
+): Promise<RosterJudge> => {
+  const { data, error } = await supabase
+    .from('judge_roster')
+    .update(changes)
+    .eq('id', id)
+    .select(ROSTER_COLUMNS)
+    .single();
+  if (error) throw rosterError(error, changes.name);
+  return data;
+};
+
+/** Removes a name from the list only; past sessions, judges and answers are untouched. */
+export const deleteRosterJudge = async (id: string): Promise<void> => {
+  const { error } = await supabase.from('judge_roster').delete().eq('id', id);
+  if (error) throw rosterError(error);
+};
+
+/**
+ * Save the roster from an uploaded file in ONE request. `rows` is the full
+ * order (file names first, then the judges already listed): each name gets its
+ * position as display_order, existing names are updated, new ones added.
+ */
+export const upsertRosterJudges = async (
+  rows: { name: string; organization: string | null }[]
+): Promise<RosterJudge[]> => {
+  const payload = rows.map((j, i) => ({ name: j.name, organization: j.organization, display_order: i }));
+  const { data, error } = await supabase
+    .from('judge_roster')
+    .upsert(payload, { onConflict: 'name' })
+    .select(ROSTER_COLUMNS);
+  if (error) throw rosterError(error);
+  return data || [];
 };
 
 // --------------------------------------------------------------- Judges ----
