@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowRight, Users, Send, Scale, FileText, Trophy, Plus, BarChart3, HeartPulse,
   Wifi, WifiOff, RefreshCw, ChevronLeft, ChevronRight, Square, CheckCircle2, Clock, UserRound,
-  Copy, Check, Link2, Play
+  Copy, Check, Link2, Play, FlaskConical
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../hooks/useAuth';
@@ -564,6 +564,10 @@ export default function ControlPage() {
             <Link to="/results" className="btn btn-primary btn-pill">
               <BarChart3 />
               عرض النتائج
+            </Link>
+            <Link to="/playground" className="btn btn-secondary btn-pill">
+              <FlaskConical />
+              تجربة النتائج
             </Link>
             <Link to="/health" className="btn btn-secondary btn-pill">
               <HeartPulse />

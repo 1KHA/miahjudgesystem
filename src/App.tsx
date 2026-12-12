@@ -1,5 +1,7 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import RequireAuth from './components/RequireAuth';
+import LoadingScreen from './components/LoadingScreen';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import SetupPage from './pages/SetupPage';
@@ -10,6 +12,9 @@ import JudgesPage from './pages/JudgesPage';
 import ResultsPage from './pages/ResultsPage';
 import HealthPage from './pages/HealthPage';
 import './styles/globals.css';
+
+// Admin-only, loaded on demand: judges' devices never download it
+const ScorePlaygroundPage = lazy(() => import('./pages/ScorePlaygroundPage'));
 
 function App() {
   return (
@@ -30,6 +35,7 @@ function App() {
         <Route path="/questions" element={<RequireAuth><QuestionsPage /></RequireAuth>} />
         <Route path="/judges" element={<RequireAuth><JudgesPage /></RequireAuth>} />
         <Route path="/results" element={<RequireAuth><ResultsPage /></RequireAuth>} />
+        <Route path="/playground" element={<RequireAuth><Suspense fallback={<LoadingScreen message="جاري التحميل..." />}><ScorePlaygroundPage /></Suspense></RequireAuth>} />
         <Route path="/health" element={<RequireAuth><HealthPage /></RequireAuth>} />
 
         <Route path="*" element={<Navigate to="/host" replace />} />

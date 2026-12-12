@@ -10,7 +10,8 @@ import {
   Archive,
   SlidersHorizontal,
   BarChart3,
-  Inbox
+  Inbox,
+  FlaskConical
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { getSessionsByHost } from '../lib/supabaseService';
@@ -115,6 +116,10 @@ export default function DashboardPage() {
             <Link to="/judges" className="btn btn-secondary btn-pill">
               <Users />
               إدارة المحكمين
+            </Link>
+            <Link to="/playground" className="btn btn-secondary btn-pill">
+              <FlaskConical />
+              تجربة النتائج
             </Link>
             <Link to="/host/new" className="btn btn-primary btn-pill">
               <Plus />
