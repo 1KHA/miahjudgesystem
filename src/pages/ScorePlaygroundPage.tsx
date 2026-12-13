@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowRight, FlaskConical, Eye, Layers, Scale, Trophy, Users, Calendar, CheckCircle2, AlertTriangle,
+  ArrowRight, FlaskConical, Layers, Scale, Trophy, Users, Calendar, CheckCircle2, AlertTriangle,
   AlertCircle, RefreshCw, RotateCcw, ChevronDown, Loader2, ArrowUp, ArrowDown, GitMerge, ClipboardList, Info, Download
 } from 'lucide-react';
 import BrandHeader from '../components/BrandHeader';
@@ -198,16 +198,7 @@ export default function ScorePlaygroundPage() {
         <div className="page-head">
           <div>
             <h1>تجربة النتائج</h1>
-            <p>ادمج جلسات أكثر من يوم في ترتيب واحد، واستبعد محكمين لترى أثرهم على الدرجات والترتيب.</p>
           </div>
-        </div>
-
-        <div className="alert alert-info mb-5" role="note">
-          <Eye />
-          <span>
-            هذه الصفحة للعرض فقط: لا يُحفظ أي شيء منها، ولا تتغير أي درجة أو جلسة أو نتيجة رسمية.
-            الاستبعاد والدمج هنا حساب على الشاشة فقط.
-          </span>
         </div>
 
         {/* 1. Sessions ---------------------------------------------------- */}
@@ -224,10 +215,6 @@ export default function ScorePlaygroundPage() {
               </button>
             )}
           </div>
-          <p className="card-desc">
-            اختر جلسة واحدة أو أكثر. عند اختيار أكثر من جلسة تُدمج: يُطابَق الفريق والمحكم بالاسم،
-            ويأخذ كل فريق درجته من الجلسة التي قُيّم فيها.
-          </p>
 
           {listState === 'loading' ? (
             <div className="loading-screen" style={{ minHeight: '120px' }}>

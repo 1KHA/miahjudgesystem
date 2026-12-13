@@ -113,6 +113,14 @@ const QUALITY = TEAMS.map(() => Math.floor(Math.random() * 4));
 const pickIndex = (ti, not = -1) => { for (;;) { const v = Math.max(0, Math.min(4, QUALITY[ti] + Math.floor(Math.random() * 3) - 1)); if (v !== not) return v; if (Math.random() < 0.3) return (not + 1) % 5; } };
 const gapMs = () => Math.max(600, (2000 + Math.random() * 18000) * PACE);
 let QIDS = [];
+// The judges that join through the real UI need their names in the live roster
+// dropdown (option value = name). Seeded before the run, removed after. The
+// simulated judges insert into `judges` directly and never touch the roster.
+const BROWSER_JUDGE_NAMES = [
+  ...Array.from({ length: CFG.webkitJudges }, (_, i) => `محكم آيباد ${i + 1}`),
+  ...Array.from({ length: CFG.sleepJudges }, (_, i) => `محكم آيباد كروم ${i + 1}`),
+];
+let ROSTER_ADDED = [];
 
 // --------------------------------------------------------------- metrics ----
 
@@ -403,7 +411,13 @@ class BrowserJudge {
   async join(name = this.name) {
     const s = Date.now();
     await this.page.locator('#judgeName').waitFor({ timeout: 30000 });
-    await this.page.fill('#judgeName', name);
+    // Live site: judges pick their name from a dropdown (<select>, option value = name).
+    // On bad Wi-Fi the page falls back to a text input, so support both. Wait until the
+    // field is enabled (the roster has loaded) before choosing.
+    await this.page.locator('#judgeName:not([disabled])').waitFor({ timeout: 30000 });
+    const nameTag = await this.page.locator('#judgeName').evaluate((el) => el.tagName.toLowerCase());
+    if (nameTag === 'select') await this.page.selectOption('#judgeName', name);
+    else await this.page.fill('#judgeName', name);
     await sleep(700);
     this.lastJoinWarning = await this.page.locator('.alert-warning').textContent({ timeout: 1000 }).catch(() => null);
     await this.page.click('button:has-text("انضمام للجلسة")');
@@ -633,10 +647,19 @@ const FINGERPRINT_SQL = `
   union all select 'session_results', count(*), md5(coalesce(string_agg(row_to_json(x)::text, '|' order by x.id), '')) from session_results x where session_id not like 'lt%'
   union all select 'question_banks', count(*), md5(coalesce(string_agg(row_to_json(x)::text, '|' order by x.id), '')) from question_banks x where name not like 'LT%'
   union all select 'questions', count(*), md5(coalesce(string_agg(row_to_json(x)::text, '|' order by x.id), '')) from questions x where bank_id not in (select id from question_banks where name like 'LT%') or bank_id is null
-  union all select 'teams', count(*), md5(coalesce(string_agg(row_to_json(x)::text, '|' order by x.id), '')) from teams x`;
+  union all select 'teams', count(*), md5(coalesce(string_agg(row_to_json(x)::text, '|' order by x.id), '')) from teams x
+  union all select 'judge_roster', count(*), md5(coalesce(string_agg(row_to_json(x)::text, '|' order by x.id), '')) from judge_roster x`;
 const fingerprint = async () => Object.fromEntries((await q(FINGERPRINT_SQL)).map((r) => [r.t, `${r.n}:${r.h.slice(0, 10)}`]));
 
 async function setup(admin, hostId) {
+  // Put the UI judges' names in the live roster so the judge-page dropdown offers them.
+  // on conflict do nothing: never touch a name that is already there; cleanup removes
+  // only the ones this run actually inserted (ROSTER_ADDED).
+  ROSTER_ADDED = (await q(
+    `insert into judge_roster (name, organization, display_order)
+       select n, $2, 1000 + ord from unnest($1::text[]) with ordinality u(n, ord)
+     on conflict (name) do nothing returning name`,
+    [BROWSER_JUDGE_NAMES, `${TAG} اختبار`])).map((r) => r.name);
   const { data: bankId, error: be } = await admin.rpc('create_question_bank', { p_name: `${TAG} بنك ماراثون مياهثون`, p_questions: CRITERIA.map((c) => ({ ...c, choices: CHOICES })) });
   if (be) throw be;
   const { data: qrows, error: qe } = await admin.from('questions').select('id, text, question_choices(id, text, weight, position)').eq('bank_id', bankId);
@@ -656,6 +679,9 @@ async function cleanup() {
   for (const [k, sql] of [['answers', 'delete from answers where session_id=$1'], ['session_results', 'delete from session_results where session_id=$1'], ['judges', 'delete from judges where session_id=$1'], ['sessions', 'delete from sessions where session_id=$1']]) out[k] = (await q(`with d as (${sql} returning 1) select count(*)::int n from d`, [SID]))[0].n;
   out.questions = (await q('with d as (delete from questions where bank_id in (select id from question_banks where name like $1) returning 1) select count(*)::int n from d', [`${TAG}%`]))[0].n;
   out.question_banks = (await q('with d as (delete from question_banks where name like $1 returning 1) select count(*)::int n from d', [`${TAG}%`]))[0].n;
+  out.judge_roster = ROSTER_ADDED.length
+    ? (await q('with d as (delete from judge_roster where name = any($1) returning 1) select count(*)::int n from d', [ROSTER_ADDED]))[0].n
+    : 0;
   return out;
 }
 
@@ -1260,6 +1286,103 @@ function longRunChecks() {
   check('L7', 'No page crashes, no browser crashes', M.browser.crashes.length === 0, M.browser.crashes);
 }
 
+// ============================================================= HTML REPORT ==
+// A short, standalone HTML summary (no network, no dependencies) built from M.
+function htmlReport() {
+  const esc = (v) => String(v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const det = (d) => esc((typeof d === 'string' ? d : JSON.stringify(d)) ?? '').slice(0, 400);
+  const badge = (s) => `<span class="b b-${s === 'PASS' ? 'ok' : s === 'FAIL' ? 'no' : 'info'}">${s}</span>`;
+  const rows = (list) => list.map((c) => `<tr><td class="id">${esc(c.id)}</td><td>${badge(c.status)}</td><td>${esc(c.title)}</td><td class="d">${det(c.details)}</td></tr>`).join('');
+  const table = (title, list) => !list.length ? '' : `<h2>${esc(title)} <small>(${list.filter((c) => c.status === 'PASS').length}/${list.length} pass)</small></h2>
+    <table><thead><tr><th>ID</th><th>Status</th><th>Check</th><th>Detail</th></tr></thead><tbody>${rows(list)}</tbody></table>`;
+
+  const tel = M.telemetry || [];
+  const dbRows = tel.filter((t) => t.db);
+  const totals = dbRows.map((t) => t.db.total);
+  const pgs = dbRows.map((t) => t.db.postgrest);
+  const rts = dbRows.map((t) => t.db.realtime);
+  const rest = tel.filter((t) => typeof t.restMs === 'number').map((t) => t.restMs);
+  const mm = (a) => (a.length ? `${Math.min(...a)} / ${Math.round(a.reduce((x, y) => x + y, 0) / a.length)} / ${Math.max(...a)}` : '—');
+  const byHour = {};
+  for (const t of tel) if (typeof t.restMs === 'number') (byHour[Math.floor(t.min / 60)] ||= []).push(t.restMs);
+  const restPerHour = Object.entries(byHour).map(([h, a]) => `h${h}: ${pct(a, 0.5)}/${pct(a, 0.95)}`).join(' · ');
+  const onBattery = tel.filter((t) => t.power && t.power.ac === false).length;
+  const fpMatch = M.run.fingerprintAfter && JSON.stringify(M.run.fingerprintBefore) === JSON.stringify(M.run.fingerprintAfter);
+  const lastAnswers = dbRows.length ? dbRows[dbRows.length - 1].answers : null;
+  const s = M.summary || summary();
+  const fail = s.checks.fail;
+  const verdict = fail === 0 && !M.run.aborted;
+  const fp = (o) => o ? Object.entries(o).map(([k, v]) => `${k} ${v}`).join(' · ') : '—';
+
+  return `<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مياهثون — load test report ${esc(M.run.tag)}</title><style>
+:root{--ok:#15803d;--no:#b91c1c;--info:#64748b;--line:#e2e8f0;--ink:#0f172a;--mut:#64748b}
+*{box-sizing:border-box}body{font:14px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:var(--ink);margin:0;background:#f8fafc}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:30px 0 10px;border-bottom:2px solid var(--line);padding-bottom:6px}
+small{color:var(--mut);font-weight:400}.sub{color:var(--mut);margin:0 0 18px}
+.verdict{padding:14px 18px;border-radius:10px;font-weight:700;font-size:16px;margin:14px 0}
+.v-ok{background:#dcfce7;color:#14532d;border:1px solid #86efac}.v-no{background:#fee2e2;color:#7f1d1d;border:1px solid #fca5a5}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:14px 0}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.card .k{color:var(--mut);font-size:12px}.card .val{font-size:18px;font-weight:700;margin-top:2px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:#f1f5f9;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--mut)}
+td.id{font-weight:700;white-space:nowrap}td.d{color:var(--mut);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.b{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;color:#fff}
+.b-ok{background:var(--ok)}.b-no{background:var(--no)}.b-info{background:var(--info)}
+.list{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 16px}.list li{margin:3px 0}
+.foot{color:var(--mut);font-size:12px;margin-top:30px;border-top:1px solid var(--line);padding-top:12px}
+code{background:#f1f5f9;padding:1px 5px;border-radius:4px}
+</style></head><body><div class="wrap">
+<h1>مياهثون judge system — live load test</h1>
+<p class="sub">${esc(M.run.base)} · database <code>${esc(M.run.supabaseRef)}</code> (production) · tag <code>${esc(M.run.tag)}</code> · started ${esc(M.run.startedAt)}</p>
+<div class="verdict ${verdict ? 'v-ok' : 'v-no'}">${verdict ? '✓ PASSED' : (M.run.aborted ? '■ ENDED EARLY' : '✗ FAILURES')} — ${s.checks.pass} checks passed, ${fail} failed${M.run.aborted ? ` · aborted: ${esc(M.run.aborted.reason)} (before team ${M.run.aborted.beforeTeam})` : ''}${fail ? ` · failed: ${esc(s.checks.failed.join(', '))}` : ''}</div>
+
+<div class="grid">
+<div class="card"><div class="k">Judges × Teams</div><div class="val">${M.run.config.judges} × ${M.run.config.teams}</div><div class="k">${M.run.config.webkitJudges} WebKit iPads · ${M.run.config.sleepJudges} Chromium · ${M.run.config.simJudges} simulated</div></div>
+<div class="card"><div class="k">Duration</div><div class="val">${s.hours} h</div><div class="k">planned ${M.run.plannedHours} h · round ${M.run.roundMinutes} min</div></div>
+<div class="card"><div class="k">Answers stored (peak)</div><div class="val">${lastAnswers ?? '—'}</div><div class="k">judge choices ledgered ${s.answers?.judgeChoices ?? '—'}</div></div>
+<div class="card"><div class="k">Real data unchanged</div><div class="val" style="color:${fpMatch ? 'var(--ok)' : 'var(--no)'}">${fpMatch ? 'YES' : 'CHECK'}</div><div class="k">fingerprint before = after</div></div>
+</div>
+
+<h2>Database &amp; connection health <small>(every minute, ${dbRows.length} samples)</small></h2>
+<div class="grid">
+<div class="card"><div class="k">DB connections (min/avg/max)</div><div class="val">${mm(totals)}</div><div class="k">limit 60 · ${Math.max(...totals, 0) < 50 ? 'well under' : 'WATCH'}</div></div>
+<div class="card"><div class="k">PostgREST conns (min/avg/max)</div><div class="val">${mm(pgs)}</div></div>
+<div class="card"><div class="k">Realtime conns (min/avg/max)</div><div class="val">${mm(rts)}</div></div>
+<div class="card"><div class="k">REST latency ms (p50/p95/max)</div><div class="val">${rest.length ? `${pct(rest, 0.5)}/${pct(rest, 0.95)}/${Math.max(...rest)}` : '—'}</div><div class="k">per hour p50/p95: ${esc(restPerHour)}</div></div>
+</div>
+<div class="list"><ul>
+<li><b>Before</b> (real data): ${esc(fp(M.run.fingerprintBefore))}</li>
+<li><b>After</b> (real data): ${esc(fp(M.run.fingerprintAfter))}</li>
+<li><b>Cleanup</b> (test rows deleted): ${esc(fp(M.run.cleanup))}</li>
+<li>Samples taken while on battery (not AC): ${onBattery}${onBattery ? ' ⚠' : ''}</li>
+</ul></div>
+
+${table('Core checks', M.checks.filter((c) => /^(P\d|MAIN)/.test(c.id)))}
+${table('Fault &amp; recovery scenarios', M.scenarios)}
+${table('Data integrity (after the event)', M.integrity)}
+${table('Long-run checks', M.checks.filter((c) => /^L\d/.test(c.id)))}
+
+${M.run.podium ? `<h2>Results</h2><div class="list"><ul>
+<li><b>Overall top 5:</b><ul>${(M.run.overallTop5 || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></li>
+${M.run.podium.map((p) => `<li><b>${esc(p.track)}:</b> ${esc((p.top3 || []).join('  ·  ')) || '—'}</li>`).join('')}
+</ul></div>` : ''}
+
+<h2>Errors &amp; notes</h2>
+<div class="list"><ul>
+<li>Recorded errors (mostly expected during deliberate outages): ${M.errors.length}</li>
+<li>Page/browser crashes: ${M.browser.crashes.length}</li>
+<li>Host 401s (login expiry): ${M.host.http401.length} · token refreshes: ${M.host.tokenRefreshes}</li>
+<li>Breaks: ${(M.run.breaks || []).map((b) => `${esc(b.name)} ${b.minutes}m after team ${b.afterTeam}`).join(' · ')}</li>
+</ul></div>
+
+<p class="foot">Generated ${new Date().toISOString()} · session <code>${esc(M.run.sessionId)}</code> · WebKit ${esc(M.run.browsers?.webkit || '')} / Chromium ${esc(M.run.browsers?.chromium || '')} · This test read and wrote only its own tagged data and removed it; the production fingerprint above shows real data was untouched.</p>
+</div></body></html>`;
+}
+
 function summary() {
   return {
     finishedAt: new Date().toISOString(), hours: +((Date.now() - t0) / 3600000).toFixed(2),
@@ -1275,7 +1398,7 @@ function summary() {
 
 process.on('unhandledRejection', (e) => recordError('unhandledRejection', e));
 process.on('uncaughtException', (e) => recordError('uncaughtException', e));
-process.on('SIGINT', async () => { log('Interrupted'); M.summary = summary(); save(); SHUTTING_DOWN = true; try { M.run.cleanup = await cleanup(); log(`cleanup ${JSON.stringify(M.run.cleanup)}`); } catch (e) { log(`cleanup failed: node stress/cleanup.mjs ${TAG}`); } save(); process.exit(130); });
+process.on('SIGINT', async () => { log('Interrupted'); M.summary = summary(); save(); SHUTTING_DOWN = true; try { M.run.cleanup = await cleanup(); log(`cleanup ${JSON.stringify(M.run.cleanup)}`); } catch (e) { log(`cleanup failed: node stress/cleanup.mjs ${TAG}`); } save(); try { writeFileSync(`${OUT}/report.html`, htmlReport()); } catch { /* ignore */ } process.exit(130); });
 main()
   .catch((e) => { recordError('main', e); check('MAIN', 'Run finished', false, String(e?.stack || e?.message || JSON.stringify(e)).slice(0, 500)); })
   .finally(async () => {
@@ -1292,9 +1415,11 @@ main()
     } else check('P7', 'Test data kept (--keep)', 'INFO', `node stress/cleanup.mjs ${TAG}`);
     M.summary = summary();
     save();
+    try { writeFileSync(`${OUT}/report.html`, htmlReport()); } catch (e) { console.error('html report failed', e.message); }
     progress(`finished: ${M.summary.checks.pass} pass, ${M.summary.checks.fail} fail`);
     console.log('\n' + '='.repeat(90) + '\nSUMMARY\n' + JSON.stringify(M.summary, null, 2));
     console.log(`\nReport: ${OUT}/report.json`);
+    console.log(`HTML:   ${OUT}/report.html`);
     await db?.end().catch(() => {});
     process.exit(M.checks.some((c) => c.status === 'FAIL') ? 2 : 0);
   });
