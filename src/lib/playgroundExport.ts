@@ -4,6 +4,7 @@
  */
 import type { SheetSpec, Cell } from './xlsxWriter.ts';
 import type { MergedTeam, PlaygroundJudge, PlaygroundSession, Verification } from './scorePlayground.ts';
+import type { WeightedTeam, Weights, PublicResults } from './publicResults.ts';
 
 export interface PlaygroundExportInput {
   /** Selected sessions, oldest first (their order gives "جلسة 1", "جلسة 2") */
@@ -16,6 +17,10 @@ export interface PlaygroundExportInput {
   verification: Map<string, Verification>;
   warnings: string[];
   exportedAt: Date;
+  /** Weighted 3-source ranking; null/absent when public results were not fetched */
+  weighted?: WeightedTeam[] | null;
+  weights?: Weights;
+  publicSources?: { votes: PublicResults | null; ratings: PublicResults | null } | null;
 }
 
 const STATUS: Record<MergedTeam['status'], string> = {
@@ -38,6 +43,9 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 
 export function playgroundSheets(input: PlaygroundExportInput): SheetSpec[] {
   const { sessions, merged, baseline, judges, excluded, verification, warnings, exportedAt } = input;
+  const weighted = input.weighted ?? null;
+  const weights = input.weights ?? null;
+  const publicSources = input.publicSources ?? null;
   const label = new Map(sessions.map((s, i) => [s.sessionId, `جلسة ${i + 1}`]));
   const multi = sessions.length > 1;
   const hasTracks = merged.some((t) => t.track);
@@ -130,7 +138,39 @@ export function playgroundSheets(input: PlaygroundExportInput): SheetSpec[] {
       ]),
     ] : []),
     ...(warnings.length ? [[], [{ value: 'تنبيهات', bold: true }], ...warnings.map((w): Cell[] => [w])] : []),
+    ...(weighted && weights ? [
+      [],
+      [{ value: 'النتيجة النهائية الموزونة', bold: true }],
+      ['الأوزان', `تصويت الجمهور ${weights.votes}% + تقييم المستشارين ${weights.ratings}% + تحكيم هذه المنصة ${weights.platform}% = 100`],
+      ['المصدر', 'نتيجتا الجمهور والمستشارين تُجلبان من منصة مياهثون العامة للقراءة فقط؛ يُطابَق الفريق بالاسم ثم برقمه'],
+      ['تصويت الجمهور', publicSources?.votes ? `مُحمّل (من ${publicSources.votes.maxScore}، ${publicSources.votes.count} فريق)` : 'غير مُحمّل'],
+      ['تقييم المستشارين', publicSources?.ratings ? `مُحمّل (من ${publicSources.ratings.maxScore}، ${publicSources.ratings.count} فريق)` : 'غير مُحمّل'],
+    ] : []),
   ];
+
+  // ---- Weighted final (only when public results were fetched)
+  const wTracks = (weighted ?? []).some((t) => t.track);
+  const weightedSheet: SheetSpec | null = weighted && weighted.length && weights ? {
+    name: 'النتيجة الموزونة',
+    rows: [
+      [
+        'الترتيب', 'الفريق',
+        ...(wTracks ? ['المسار'] : []),
+        `التحكيم ${weights.platform}%`, `الجمهور ${weights.votes}%`, `المستشارون ${weights.ratings}%`,
+        'النهائية /100', 'ملاحظات',
+      ],
+      ...weighted.map((t): Cell[] => [
+        t.overallRank, t.name,
+        ...(wTracks ? [t.track ?? ''] : []),
+        t.platform.present ? r2(t.platform.weighted) : '—',
+        t.votes.present ? r2(t.votes.weighted) : '—',
+        t.ratings.present ? r2(t.ratings.weighted) : '—',
+        r2(t.finalScore),
+        t.missing.map((m) => (m === 'votes' ? 'بلا تصويت' : 'بلا تقييم')).join('، '),
+      ]),
+    ],
+    widths: [9, 30, ...(wTracks ? [18] : []), 14, 14, 16, 12, 20],
+  } : null;
 
   return [
     {
@@ -138,6 +178,7 @@ export function playgroundSheets(input: PlaygroundExportInput): SheetSpec[] {
       rows: [resultsHead, ...resultsRows],
       widths: [9, 30, ...(hasTracks ? [18, 11] : []), 20, ...(multi ? [14] : []), 10, 10, 10, ...(changed ? [14, 10, 14, 12] : [])],
     },
+    ...(weightedSheet ? [weightedSheet] : []),
     { name: 'المحكمون', rows: judgesRows, widths: [32, 10, ...(multi ? [20] : []), 14, 10, 14] },
     { name: 'درجات المحكمين', rows: [marksHead, ...marksRows], widths: [9, 30, ...(multi ? [14] : []), 10, ...judges.map(() => 16)] },
     { name: 'الإعدادات', rows: settings, widths: [26, 60, 12, 18, 10, 40], header: true },

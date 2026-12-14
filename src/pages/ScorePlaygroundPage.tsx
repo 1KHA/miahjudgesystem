@@ -10,6 +10,10 @@ import { getAllSessions, loadPlaygroundSession, type LoadedSession } from '../li
 import {
   mergeSessions, playgroundJudges, verifyAgainstOfficial, mergeWarnings, sortSessions, type MergedTeam
 } from '../lib/scorePlayground';
+import {
+  fetchPublicResults, weightedRanking, PLAYGROUND_WEIGHTS,
+  type PublicResults,
+} from '../lib/publicResults';
 import { trackOrder } from '../lib/teamImport';
 import { buildXlsx, XLSX_MIME } from '../lib/xlsxWriter';
 import { playgroundSheets, exportFileName } from '../lib/playgroundExport';
@@ -41,6 +45,11 @@ export default function ScorePlaygroundPage() {
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [openTeam, setOpenTeam] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  // Public results from the other platform (read-only, fetched on demand)
+  const [votes, setVotes] = useState<{ data?: PublicResults; error?: string }>({});
+  const [ratings, setRatings] = useState<{ data?: PublicResults; error?: string }>({});
+  const [publicState, setPublicState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
+  const [publicAt, setPublicAt] = useState<Date | null>(null);
 
   useEffect(() => {
     getAllSessions()
@@ -104,6 +113,14 @@ export default function ScorePlaygroundPage() {
   );
   const judges = useMemo(() => playgroundJudges(pgSessions), [pgSessions]);
   const warnings = useMemo(() => mergeWarnings(pgSessions), [pgSessions]);
+  const weighted = useMemo(
+    () => weightedRanking(
+      merged,
+      pgSessions.map((s) => ({ sessionId: s.sessionId, totalPoints: s.totalPoints })),
+      votes.data ?? null, ratings.data ?? null,
+    ),
+    [merged, pgSessions, votes.data, ratings.data]
+  );
   const verification = useMemo(
     () => new Map((loadedList ?? []).map((l) => [l.session.sessionId, verifyAgainstOfficial(l.session, l.official)])),
     [loadedList]
@@ -136,11 +153,36 @@ export default function ScorePlaygroundPage() {
   const shown = merged.filter((t) =>
     filter === 'all' ? true : filter === 'judged' ? t.status !== 'unjudged' : t.status === filter);
 
+  /**
+   * Reads the two public endpoints from the other platform, on demand.
+   * GET only; nothing is written anywhere. votes and ratings are fetched
+   * independently so one failing (e.g. voting still open) does not block the other.
+   */
+  const fetchPublic = async () => {
+    setPublicState('loading');
+    const [v, r] = await Promise.allSettled([fetchPublicResults('votes'), fetchPublicResults('ratings')]);
+    const vState = v.status === 'fulfilled' ? { data: v.value } : { error: v.reason instanceof Error ? v.reason.message : 'تعذر الجلب' };
+    const rState = r.status === 'fulfilled' ? { data: r.value } : { error: r.reason instanceof Error ? r.reason.message : 'تعذر الجلب' };
+    setVotes(vState); setRatings(rState); setPublicAt(new Date());
+    setPublicState(vState.data || rState.data ? 'ok' : 'error');
+  };
+
+  const W = PLAYGROUND_WEIGHTS;
+  const publicLoaded = Boolean(votes.data || ratings.data);
+  const votesMatched = weighted.filter((t) => t.votes.present).length;
+  const ratingsMatched = weighted.filter((t) => t.ratings.present).length;
+  const weightedPodium: LeaderboardEntry[] = weighted.map((t) => ({
+    teamName: t.name, track: t.track, totalPoints: t.finalScore, answerCount: 0,
+    judgeCount: 0, overallRank: t.overallRank, trackRank: t.trackRank,
+  }));
+
   /** Downloads exactly what is on screen as an Excel file (built in the browser). */
   const handleExport = () => {
     const now = new Date();
     const bytes = buildXlsx(playgroundSheets({
       sessions: pgSessions, merged, baseline, judges, excluded, verification, warnings, exportedAt: now,
+      weighted: publicLoaded ? weighted : null, weights: W,
+      publicSources: publicLoaded ? { votes: votes.data ?? null, ratings: ratings.data ?? null } : null,
     }), now);
     const url = URL.createObjectURL(new Blob([bytes], { type: XLSX_MIME }));
     const a = document.createElement('a');
@@ -596,6 +638,117 @@ export default function ScorePlaygroundPage() {
                   عند الدمج يأخذ كل فريق درجته من جلسة واحدة فقط، ويُرتَّب الجميع معاً؛ الفرق المتعادلة تتشارك المركز.
                 </div>
               </div>
+            </div>
+
+            {/* 5. Weighted final (audience + advisors + judging) ----------- */}
+            <div className="card mb-5" data-testid="weighted">
+              <div className="card-header">
+                <div className="card-title">
+                  <div className="card-icon"><Scale /></div>
+                  <span>{conflicts.length > 0 ? '5' : '4'}. النتيجة النهائية الموزونة</span>
+                </div>
+                <div className="flex gap-2">
+                  {publicState === 'ok' && (
+                    <button className="btn btn-primary btn-sm btn-pill" onClick={handleExport} data-testid="export-weighted">
+                      <Download />
+                      تصدير إلى Excel
+                    </button>
+                  )}
+                  <button className="btn btn-secondary btn-sm btn-pill" onClick={() => void fetchPublic()} disabled={publicState === 'loading'} data-testid="fetch-public">
+                    {publicState === 'loading' ? <Loader2 className="spin" size={14} /> : <RefreshCw />}
+                    {publicState === 'idle' ? 'جلب نتائج الجمهور والمستشارين' : 'إعادة الجلب'}
+                  </button>
+                </div>
+              </div>
+              <p className="card-desc">
+                لكل فريق تُدمج ثلاث نتائج بالأوزان: تصويت الجمهور {W.votes}% + تقييم المستشارين {W.ratings}% + تحكيم هذه المنصة {W.platform}% = 100.
+                تُجلب نتيجتا الجمهور والمستشارين من منصة مياهثون العامة للقراءة فقط عند الضغط على الزر؛ لا يتغيّر شيء في قاعدة البيانات ولا في الصفحات أو الأوزان الأخرى.
+              </p>
+
+              {publicState === 'idle' && (
+                <div className="empty-state"><ClipboardList /><p>اضغط «جلب نتائج الجمهور والمستشارين» لحساب الترتيب النهائي الموزون من المصادر الثلاثة.</p></div>
+              )}
+              {publicState === 'loading' && (
+                <div className="loading-screen" style={{ minHeight: '100px' }}><div className="spinner" /><div>جاري الجلب من المنصة الأخرى...</div></div>
+              )}
+
+              {(publicState === 'ok' || publicState === 'error') && (
+                <>
+                  <div className="stat-grid mb-4">
+                    <div className={`stat-card ${votes.data ? 'stat-card--green' : ''}`}>
+                      <div className="stat-value">{votes.data ? `${votesMatched}/${merged.length}` : '—'}</div>
+                      <div className="stat-label">تصويت الجمهور {W.votes}%{votes.data ? ` — طُوبقت من ${votes.data.count}` : ''}</div>
+                    </div>
+                    <div className={`stat-card ${ratings.data ? 'stat-card--green' : ''}`}>
+                      <div className="stat-value">{ratings.data ? `${ratingsMatched}/${merged.length}` : '—'}</div>
+                      <div className="stat-label">تقييم المستشارين {W.ratings}%{ratings.data ? ` — طُوبقت من ${ratings.data.count}` : ''}</div>
+                    </div>
+                    <div className="stat-card stat-card--blue">
+                      <div className="stat-value">{W.platform}%</div>
+                      <div className="stat-label">تحكيم هذه المنصة (من {pgSessions[0]?.totalPoints ?? 100})</div>
+                    </div>
+                  </div>
+
+                  {votes.error && <div className="alert alert-warning" role="alert"><AlertTriangle /><span>{votes.error}</span></div>}
+                  {ratings.error && <div className="alert alert-warning" role="alert"><AlertTriangle /><span>{ratings.error}</span></div>}
+                  {publicAt && (
+                    <p className="text-xs text-secondary mb-4">
+                      جُلبت {publicAt.toLocaleString('ar-SA')}.
+                      {votes.data?.generatedAt ? ` التصويت مُحدَّث ${new Date(votes.data.generatedAt).toLocaleString('ar-SA')}.` : ''}
+                    </p>
+                  )}
+
+                  {publicLoaded && (
+                    <>
+                      {judged.length > 0 && (
+                        <div className="panel mb-5"><TrackPodium leaderboard={weightedPodium} trackOrder={tracks} final={allCompleted} /></div>
+                      )}
+                      <div className="table-wrap">
+                        <table className="leaderboard-table" data-testid="weighted-results">
+                          <thead>
+                            <tr>
+                              <th style={{ width: '56px' }}>#</th>
+                              <th>الفريق</th>
+                              {hasTracks && <th>المسار</th>}
+                              <th className="num" title="درجة تحكيم هذه المنصة موزونة">التحكيم {W.platform}%</th>
+                              <th className="num" title="درجة تصويت الجمهور موزونة">الجمهور {W.votes}%</th>
+                              <th className="num" title="درجة تقييم المستشارين موزونة">المستشارون {W.ratings}%</th>
+                              <th className="num">النهائية / 100</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {weighted.map((t) => (
+                              <tr key={t.key} data-team={t.name}>
+                                <td><span className={`rank-badge rank-badge--${t.overallRank}`}>{t.overallRank}</span></td>
+                                <td className="fw-600">
+                                  <span className="flex items-center gap-2 flex-wrap">
+                                    {t.name}
+                                    {votes.data && t.missing.includes('votes') && <span className="badge badge-warning">بلا تصويت</span>}
+                                    {ratings.data && t.missing.includes('ratings') && <span className="badge badge-warning">بلا تقييم</span>}
+                                  </span>
+                                </td>
+                                {hasTracks && <td>{t.track ? <span className="track-badge track-badge--sm">{t.track}</span> : '—'}</td>}
+                                <td className="num" title={t.platform.present ? `${fmt(t.platform.score!)} من ${t.platform.max}` : 'لم يُقيَّم في هذه المنصة'}>{t.platform.present ? fmt(t.platform.weighted) : '—'}</td>
+                                <td className="num" title={t.votes.present ? `${fmt(t.votes.score!)} من ${t.votes.max}` : 'لا مطابقة'}>{t.votes.present ? fmt(t.votes.weighted) : '—'}</td>
+                                <td className="num" title={t.ratings.present ? `${fmt(t.ratings.score!)} من ${t.ratings.max}` : 'لا مطابقة أو لم يُقيَّم'}>{t.ratings.present ? fmt(t.ratings.weighted) : '—'}</td>
+                                <td className="num fw-700 text-primary" data-weighted-score>{fmt(t.finalScore)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="formula-box mt-4 mb-0">
+                        <div className="formula-box__title"><Scale /> طريقة حساب النتيجة الموزونة</div>
+                        <div className="formula-box__body">
+                          لكل مصدر: (درجة الفريق ÷ الدرجة القصوى للمصدر) × وزنه؛ النهائية = مجموع الثلاثة من 100.
+                          يُطابَق الفريق بالاسم ثم برقمه. الفريق بلا مطابقة في مصدرٍ يأخذ صفراً منه ويُعلَّم. الدمج بين الجلسات يبقى كما هو ثم يدخل بوزن التحكيم {W.platform}%.
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
             </div>
           </>
         )}
