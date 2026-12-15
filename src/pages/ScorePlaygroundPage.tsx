@@ -171,10 +171,19 @@ export default function ScorePlaygroundPage() {
   const publicLoaded = Boolean(votes.data || ratings.data);
   const votesMatched = weighted.filter((t) => t.votes.present).length;
   const ratingsMatched = weighted.filter((t) => t.ratings.present).length;
-  const weightedPodium: LeaderboardEntry[] = weighted.map((t) => ({
-    teamName: t.name, track: t.track, totalPoints: t.finalScore, answerCount: 0,
-    judgeCount: 0, overallRank: t.overallRank, trackRank: t.trackRank,
-  }));
+  // TrackPodium shows a team only when answerCount > 0 (and uses judgeCount for the
+  // "X of Y judges" note). The weighted score itself is finalScore; carry the real
+  // judged counts from the merged teams so judged teams appear instead of the empty
+  // state. Keys come from the same mergeSessions pass, so the lookup is exact.
+  const mergedByKey = new Map(merged.map((m) => [m.key, m]));
+  const weightedPodium: LeaderboardEntry[] = weighted.map((t) => {
+    const m = mergedByKey.get(t.key);
+    return {
+      teamName: t.name, track: t.track, totalPoints: t.finalScore,
+      answerCount: m?.answerCount ?? 0, judgeCount: m?.judgeCount ?? 0,
+      overallRank: t.overallRank, trackRank: t.trackRank,
+    };
+  });
 
   /** Downloads exactly what is on screen as an Excel file (built in the browser). */
   const handleExport = () => {
